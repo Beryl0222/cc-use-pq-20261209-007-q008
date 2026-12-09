@@ -4,13 +4,14 @@ import {createHash} from "node:crypto";
 import {encode,FrameReader,maxBody,maxTape,requireThat,TapeFault} from "../format/frames.js";
 import {event,fields,json} from "../format/records.js";
 import {type Course} from "../race/course.js";
-import {Meet} from "../race/meet.js";
-import {unchanged} from "./replay.js";
+import {Meet,soleSource} from "../race/meet.js";
+import {unchanged} from "./stream.js";
+import type {RecoveryPlan} from "../race/recovery.js";
 
 const jsonLimit=8*1024*1024;
 const linesLimit=75_000;
 
-export async function pack(source:string,course:Course){
+export async function pack(source:string,course:Course,plan:RecoveryPlan|null=null){
   const file=await open(source,constants.O_RDONLY|constants.O_NONBLOCK|constants.O_NOFOLLOW);
   let read=0;
   let line=0;
@@ -18,7 +19,7 @@ export async function pack(source:string,course:Course){
   let pending=Buffer.alloc(0);
   const chunks:Buffer[]=[];
   const readback=new FrameReader();
-  const meet=new Meet(course);
+  const meet=new Meet(course,plan);
   const digest=createHash("sha256");
   const textDecoder=new TextDecoder("utf-8",{fatal:true});
   function consume(raw:Buffer,offset:number){
@@ -38,7 +39,7 @@ export async function pack(source:string,course:Course){
     const next=encode(row.record,row.channel);
     bodyBytes+=next.length;
     requireThat(bodyBytes<=maxTape,"pack_size",offset,"生成的计时来件超过允许容量");
-    readback.push(next,frame=>meet.apply(event(frame)));
+    readback.push(next,frame=>meet.apply(event(frame),soleSource));
     digest.update(next);
     chunks.push(next);
   }
@@ -71,7 +72,8 @@ export async function pack(source:string,course:Course){
     if(pending.length) consume(pending,read-pending.length);
     readback.finish();
     requireThat(chunks.length,"pack_empty",0,"文本没有完整计时记录");
-    return {data:Buffer.concat(chunks),sha256:digest.digest("hex"),rows:chunks.length,bytes:bodyBytes};
+    return {data:Buffer.concat(chunks),sha256:digest.digest("hex"),rows:chunks.length,bytes:bodyBytes,
+      quarantine:meet.quarantine()};
   }finally{
     await file.close();
   }

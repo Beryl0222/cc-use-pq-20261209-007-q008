@@ -6,14 +6,21 @@ import {splitTimes} from "../race/standings.js";
 export function summary(replay:Replayed){
   const {meet,bytes,through,peakPayload,sha256,failure}=replay;
   const received=meet.history();
+  const quarantine=meet.quarantine();
   return {meet:meet.course.meet,input:{bytes,through,peakPayload,sha256,failure},
-    received:received.length,repeated:received.filter(row=>row.state==="repeat").length,
+    received:received.length,
+    accepted:received.filter(row=>row.state==="accepted").length,
+    repeated:received.filter(row=>row.state==="repeat").length,
+    legacy:received.filter(row=>row.state==="legacy").length,
+    quarantine:quarantine.length,
+    quarantineReasons:[...new Set(quarantine.map(row=>row.reason))].sort(),
     devices:meet.devices(),heats:meet.course.heats.map(h=>{
       const counts:Record<string,number>={};
       for(const run of meet.attempts.all(h.id)){
         counts[run.status]=(counts[run.status]??0)+1;
       }
-      return {heat:h.id,counts};
+      return {heat:h.id,counts,
+        quarantine:quarantine.filter(row=>row.heat===h.id).length};
     })};
 }
 
@@ -51,6 +58,16 @@ export function reviewQueue(replay:Replayed,heat:string){
   return {heat,waiting,judges,stations:replay.meet.attempts.next(heat)};
 }
 
+export function quarantineRows(replay:Replayed,heat?:string,group?:string){
+  let rows=replay.meet.quarantine();
+  if(heat) rows=rows.filter(row=>row.heat===heat);
+  if(group) rows=rows.filter(row=>{
+    if(row.kind==="clock") return false;
+    return replay.meet.course.skier(row.bib).group===group;
+  });
+  return rows;
+}
+
 export function receiptPage(replay:Replayed,after:number,limit:number,device?:string){
   const begin=integer(after,0,replay.bytes);
   const maximum=integer(limit,1,200);
@@ -74,7 +91,8 @@ export function receiptPage(replay:Replayed,after:number,limit:number,device?:st
 export function compare(first:Replayed,second:Replayed){
   requireThat(first.meet.course.digest===second.meet.course.digest,"comparison_course",0,"比较的来件须采用同一份登记");
   requireThat(!first.failure&&!second.failure,"comparison_input",0,"只能比较有完整收件记录的文件");
-  const identity=(row:{device:string;seq:number})=>row.device+"/"+row.seq;
+  const identity=(row:{device:string;seq:number;cycle:number})=>
+    row.cycle===0?row.device+"/"+row.seq:row.device+"#"+row.cycle+"/"+row.seq;
   const indexed=(source:Replayed)=>unique(source.meet.history().filter(x=>x.state==="accepted"),identity,"comparison_identity");
   const a=indexed(first);
   const b=indexed(second);

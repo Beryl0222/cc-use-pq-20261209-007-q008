@@ -1,17 +1,18 @@
 import {readFile,stat} from "node:fs/promises";
 import {maxTape,TapeFault,requireThat} from "./format/frames.js";
 import {fields,integer,json,key,text} from "./format/records.js";
-import {loadCourse,replay} from "./intake/replay.js";
+import {loadCourse,loadRecovery,replay} from "./intake/replay.js";
+import {replayDesk} from "./intake/desk.js";
 import {extract,within,writeNew} from "./intake/proof.js";
 import {compareHeats,heatResults,overall} from "./race/standings.js";
-import {compare,receiptPage,reviewQueue,runFile,summary} from "./office/audit.js";
+import {compare,quarantineRows,receiptPage,reviewQueue,runFile,summary} from "./office/audit.js";
 import {board,certify,preview,selection,verify} from "./office/notice.js";
 import {pack} from "./intake/pack.js";
 import {briefing,handoff,juryOffice} from "./office/officials.js";
 import {resultAudit,scoreCard} from "./office/steward.js";
 import {deviceWindow,groupClearance,stationReport} from "./office/stations.js";
 
-const shared=["--course","--input","--chunk"];
+const shared=["--course","--input","--chunk","--recovery"];
 const publication=["--group","--heat","--reference"];
 const commands:Record<string,string[]>={
   pack:["--output"],jury:["--request"],handoff:["--heat","--other-heat"],scorecard:["--heat"],audit:["--heat","--other"],
@@ -21,7 +22,8 @@ const commands:Record<string,string[]>={
   groups:["--heat"],compare:["--other"],splits:["--heat","--other-heat","--bib"],
   receipts:["--device","--after","--limit"],locate:["--from","--to"],
   proof:["--request"],preview:publication,notice:[...publication,"--output"],
-  board:[...publication,"--output"],verify:["--notice"]
+  board:[...publication,"--output"],verify:["--notice"],
+  desk:["--inputs"],quarantine:["--heat","--group"]
 };
 
 const help=[
@@ -49,7 +51,10 @@ const help=[
   "preview --reference 名称 [--heat 轮次] [--group 小组]  签发前预览",
   "notice --reference 名称 [--heat 轮次] [--group 小组] --output 公告.json",
   "board --reference 名称 [--heat 轮次] [--group 小组] --output 公示.html",
-  "verify --notice 公告.json  用原始计时和赛道复算公告"
+  "verify --notice 公告.json  用原始计时和赛道复算公告",
+  "desk --inputs 角色=文件,角色=文件 [--recovery 恢复说明.json]  多来源按供电周期合并收件",
+  "quarantine [--heat 轮次] [--group 小组] [--recovery 恢复说明.json]  列出归属不明的读数与两份源范围",
+  "（--recovery 为已校验的断电恢复说明；缺省时沿用单周期严格收件）"
 ].join("\n");
 
 class Options {
@@ -113,13 +118,27 @@ export async function dispatch(command:string, raw:string[]){
   const course=await loadCourse(opts.value("--course"));
   const path=opts.value("--input");
   const chunk=opts.number("--chunk",1,256*1024,8192);
-  const diagnostic=new Set(["intake","timeline","next","stations","device","groups","receipts","locate","proof","preview"]);
+  const diagnostic=new Set(["intake","timeline","next","stations","device","groups","receipts","locate","proof","preview","quarantine"]);
+  const recoveryPath=opts.optional("--recovery");
+  const plan=recoveryPath?await loadRecovery(recoveryPath,course):null;
   if(command==="pack"){
-    const tape=await pack(path,course);
+    const tape=await pack(path,course,plan);
     await writeNew(opts.value("--output"),tape.data);
-    return {sha256:tape.sha256,rows:tape.rows,bytes:tape.bytes};
+    return {sha256:tape.sha256,rows:tape.rows,bytes:tape.bytes,quarantine:tape.quarantine};
   }
-  const report=await replay(path,course,chunk,diagnostic.has(command));
+  if(command==="desk"){
+    const raw=opts.value("--inputs");
+    const inputs=raw.split(",").filter(part=>part.length).map(part=>{
+      const split=part.indexOf("=");
+      requireThat(split>0,"option",0,"--inputs 须为 角色=文件 的逗号列表");
+      return {role:part.slice(0,split),path:part.slice(split+1)};
+    });
+    requireThat(plan,"recovery_missing",0,"desk 多来源收件必须提供恢复说明");
+    const report=await replayDesk(course,plan,inputs,chunk,true);
+    return {digest:report.digest,sources:report.sources.map(({path:file,...rest})=>rest),
+      quarantine:report.quarantine};
+  }
+  const report=await replay(path,course,chunk,diagnostic.has(command),plan);
   const {meet}=report;
   switch(command){
     case "jury":
@@ -173,6 +192,10 @@ export async function dispatch(command:string, raw:string[]){
     }
     case "verify":
       return verify(report,await document(opts.value("--notice")));
+    case "quarantine":
+      return {heat:opts.optionalId("--heat"),group:opts.optionalId("--group"),
+        rows:quarantineRows(report,opts.optionalId("--heat")??undefined,
+          opts.optionalId("--group")??undefined)};
     default:
       throw new TapeFault("command",0,"未知命令");
   }

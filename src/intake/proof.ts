@@ -15,13 +15,13 @@ function receipt(raw:unknown,length:number):Receipt{
   const row=fields(raw,["from","to","payloadFrom","payloadTo","channel","sha256"]);
   const from=integer(row.from,0,length);
   const to=integer(row.to,from+1,length);
-  const payloadFrom=integer(row.payloadFrom,from+1,to);
-  const payloadTo=integer(row.payloadTo,payloadFrom+1,to-1);
+  const payloadFrom=integer(row.payloadFrom,from,to);
+  const payloadTo=integer(row.payloadTo,payloadFrom+1,to);
   requireThat(to-from<=maxBody+40,"proof_size",from,"证据范围超出单条记录限额");
   return {from,to,payloadFrom,payloadTo,channel:integer(row.channel,1,3),sha256:hex(row.sha256,from)};
 }
 
-export async function extract(path:string,replay:Replayed,raw:unknown){
+export async function extract(path:string,replay:Replayed,raw:unknown,sourceRole?:string){
   const requested=entries(raw,128).map(row=>receipt(row,replay.bytes));
   const file=await open(path,constants.O_RDONLY|constants.O_NONBLOCK|constants.O_NOFOLLOW);
   try{
@@ -51,10 +51,17 @@ export async function extract(path:string,replay:Replayed,raw:unknown){
       requireThat(proof.to===data.length&&item.payloadFrom===item.from+proof.payloadFrom&&
         item.payloadTo===item.from+proof.payloadTo&&item.channel===proof.channel&&item.sha256===proof.sha256,
         "proof_mismatch",item.from,"证据的字节范围或摘要不符");
-      const known=replay.meet.range(item.from,item.to).find(record=>
+      const known=replay.meet.range(item.from,item.to,sourceRole).find(record=>
         record.proof.from===item.from&&record.proof.to===item.to&&record.proof.sha256===item.sha256&&record.proof.channel===item.channel);
-      requireThat(known,"proof_unreceived",item.from,"没有相应已接收记录");
-      result.push({receipt:item,event:json(frame.text,item.payloadFrom),receiptStatus:known.state});
+      if(known){
+        result.push({receipt:item,event:json(frame.text,item.payloadFrom),receiptStatus:known.state});
+        continue;
+      }
+      const held=replay.meet.heldRange(item.from,item.to,sourceRole).find(row=>
+        row.proof.from===item.from&&row.proof.to===item.to&&row.proof.sha256===item.sha256&&row.proof.channel===item.channel);
+      requireThat(held,"proof_unreceived",item.from,"没有相应已接收记录");
+      result.push({receipt:item,event:json(frame.text,item.payloadFrom),receiptStatus:"quarantine",
+        quarantineReason:held.reason,ranges:held.ranges});
     }
     const after=await file.stat();
     requireThat(unchanged(before,after,replay.bytes),"proof_changed",0,"原件在证据复查期间变更");

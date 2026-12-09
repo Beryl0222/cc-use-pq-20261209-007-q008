@@ -138,6 +138,10 @@ export class Course {
     return value;
   }
 
+  deviceOf(id:string){
+    return this.byDevice.get(id)??null;
+  }
+
   skier(bib:string,at=0){
     const value=this.byBib.get(bib);
     requireThat(value,"bib_unknown",at,"选手未报名");
